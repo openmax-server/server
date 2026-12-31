@@ -16,6 +16,9 @@ class Static:
         CONTACT_NOT_FOUND = "contact_not_found"
         CONTACT_ALREADY_ADDED = "contact_already_added"
         CONTACT_BLOCKED = "contact_blocked"
+        MESSAGE_NOT_FOUND = "message_not_found"
+        INVALID_DELAYED_TIME = "invalid_delayed_time"
+        DELAYED_LIMIT_EXCEEDED = "delayed_limit_exceeded"
 
     class ChatTypes:
         DIALOG = "DIALOG"
@@ -101,6 +104,24 @@ class Static:
             "error": "contact.blocked",
             "message": "Contact is blocked",
             "title": "Вы не можете написать этому пользователю"
+        },
+        "message_not_found": {
+            "localizedMessage": "Сообщение не найдено",
+            "error": "message.not.found",
+            "message": "Message not found",
+            "title": "Сообщение не найдено"
+        },
+        "invalid_delayed_time": {
+            "localizedMessage": "Некорректное время отправки отложенного сообщения",
+            "error": "error.delayed.time.invalid",
+            "message": "Scheduled time must be in the future",
+            "title": "Некорректное время отправки"
+        },
+        "delayed_limit_exceeded": {
+            "localizedMessage": "Превышен лимит отложенных сообщений в чате",
+            "error": "error.delayed.limit",
+            "message": "Too many scheduled messages in this chat",
+            "title": "Лимит отложенных сообщений"
         },
     }
 

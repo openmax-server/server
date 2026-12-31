@@ -9,6 +9,7 @@ import traceback
 from common.config import ServerConfig
 from common.push import PushService
 from common.sqlite import SQLitePoolCompat
+from common.tools import Tools
 from oneme.controller import OnemeController
 from tamtam.controller import TTController
 from telegrambot.controller import TelegramBotController
@@ -39,6 +40,8 @@ async def init_db():
         raw_db = await aiosqlite.connect(server_config.db_file, isolation_level=None)
         raw_db.row_factory = aiosqlite.Row
         db = SQLitePoolCompat(raw_db)
+
+    await Tools().ensure_delayed_messages_table(db)
 
     # Возвращаем
     return db
@@ -83,7 +86,7 @@ async def main():
 
         # Если у пользователя нет активных подключений
         # и это новое сообщение - отсылаем пуш
-        if not target_clients and eventData.get("eventType") == "new_msg":
+        if not target_clients and eventData.get("eventType") == "new_msg" and eventData.get("notify", True):
             message = eventData.get("message", {})
             sender_id = message.get("sender")
             text = message.get("text", "")

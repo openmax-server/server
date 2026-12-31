@@ -16,6 +16,10 @@ class SQLiteCursorCompat:
     def lastrowid(self):
         return None if self.cursor is None else self.cursor.lastrowid
 
+    @property
+    def rowcount(self):
+        return 0 if self.cursor is None else self.cursor.rowcount
+
     def _normalize_query(self, query):
         return query.replace("%s", "?").replace(
             "UNIX_TIMESTAMP()", "CAST(strftime('%s','now') AS INTEGER)"

@@ -20,6 +20,7 @@ class HistoryProcessors(BaseProcessor):
         forward = payload.get("forward", 0)
         backward = payload.get("backward", 0)
         from_time = payload.get("from", 0)
+        itemType = payload.get("itemType") or "REGULAR"
         getMessages = payload.get("getMessages", True)
         getChat = payload.get("getChat", False)
         messages = []
@@ -52,31 +53,68 @@ class HistoryProcessors(BaseProcessor):
 
                 # Если запрошены сообщения
                 if getMessages:
-                    if backward > 0:
-                        await cursor.execute(
-                            "SELECT * FROM messages WHERE chat_id = %s AND time < %s ORDER BY time ASC LIMIT %s",
-                            (chatId, from_time, backward)
-                        )
+                    if itemType == "DELAYED":
+                        seen_ids = set()
+                        if backward > 0:
+                            if from_time and from_time > 0:
+                                await cursor.execute(
+                                    "SELECT * FROM delayed_messages WHERE chat_id = %s AND sender = %s AND time_to_fire <= %s ORDER BY time_to_fire DESC LIMIT %s",
+                                    (chatId, senderId, from_time, backward)
+                                )
+                            else:
+                                await cursor.execute(
+                                    "SELECT * FROM delayed_messages WHERE chat_id = %s AND sender = %s ORDER BY time_to_fire DESC LIMIT %s",
+                                    (chatId, senderId, backward)
+                                )
 
-                        result = await cursor.fetchall()
+                            result = await cursor.fetchall()
+                            for row in result:
+                                msg_id = int(row.get("id"))
+                                if msg_id not in seen_ids:
+                                    seen_ids.add(msg_id)
+                                    messages.append(self.tools.build_delayed_message_dict(row, self.type))
 
-                        for row in result:
-                            messages.append(self.tools.build_message_dict(row, self.type))
-                        backward_count = len(result)
-                    if forward > 0:
-                        await cursor.execute(
-                            "SELECT * FROM messages WHERE chat_id = %s AND time > %s ORDER BY time ASC LIMIT %s",
-                            (chatId, from_time, forward)
-                        )
+                        if forward > 0:
+                            await cursor.execute(
+                                "SELECT * FROM delayed_messages WHERE chat_id = %s AND sender = %s AND time_to_fire >= %s ORDER BY time_to_fire ASC LIMIT %s",
+                                (chatId, senderId, from_time, forward)
+                            )
 
-                        result = await cursor.fetchall()
+                            result = await cursor.fetchall()
+                            for row in result:
+                                msg_id = int(row.get("id"))
+                                if msg_id not in seen_ids:
+                                    seen_ids.add(msg_id)
+                                    messages.append(self.tools.build_delayed_message_dict(row, self.type))
+                    else:
+                        if backward > 0:
+                            await cursor.execute(
+                                "SELECT * FROM messages WHERE chat_id = %s AND time < %s ORDER BY time ASC LIMIT %s",
+                                (chatId, from_time, backward)
+                            )
 
-                        for row in result:
-                            messages.append(self.tools.build_message_dict(row, self.type))
-                        forward_count = len(result)
+                            result = await cursor.fetchall()
+
+                            for row in result:
+                                messages.append(self.tools.build_message_dict(row, self.type))
+                            backward_count = len(result)
+                        if forward > 0:
+                            await cursor.execute(
+                                "SELECT * FROM messages WHERE chat_id = %s AND time > %s ORDER BY time ASC LIMIT %s",
+                                (chatId, from_time, forward)
+                            )
+
+                            result = await cursor.fetchall()
+
+                            for row in result:
+                                messages.append(self.tools.build_message_dict(row, self.type))
+                            forward_count = len(result)
 
         # Сортируем сообщения по времени
-        messages.sort(key=lambda x: x["time"])
+        if itemType == "DELAYED":
+            messages.sort(key=lambda x: x["delayedAttributes"]["timeToFire"])
+        else:
+            messages.sort(key=lambda x: x["time"])
 
         payload = {
             "messages": messages
