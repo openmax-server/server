@@ -213,19 +213,26 @@ class SearchProcessors(BaseProcessor):
                             message, messageTime = await self.tools.get_last_message(
                                 chatId, self.db_pool, protocol_type=self.type
                             )
+                            lastDelayedUpdateTime = await self.tools.get_last_delayed_update_time(
+                                chatId, senderId, self.db_pool
+                            )
 
                             # Добавляем чат в список
                             chats.append(
                                 self.tools.generate_chat(
                                     chatId, chat.get("owner"),
                                     chat.get("type"), participants,
-                                    message, messageTime
+                                    message, messageTime,
+                                    lastDelayedUpdateTime=lastDelayedUpdateTime,
                                 )
                             )
                     else:
                         # Получаем последнее сообщение из избранного
                         message, messageTime = await self.tools.get_last_message(
                             -senderId, self.db_pool, protocol_type=self.type
+                        )
+                        lastDelayedUpdateTime = await self.tools.get_last_delayed_update_time(
+                            -senderId, senderId, self.db_pool
                         )
 
                         # ID избранного для клиента
@@ -236,7 +243,8 @@ class SearchProcessors(BaseProcessor):
                             self.tools.generate_chat(
                                 chatId, senderId, 
                                 "DIALOG", [senderId],
-                                message, messageTime
+                                message, messageTime,
+                                lastDelayedUpdateTime=lastDelayedUpdateTime,
                             )
                         )
 

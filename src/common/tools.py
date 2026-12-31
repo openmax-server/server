@@ -7,8 +7,99 @@ import geoip2.database
 
 
 class Tools:
+    _last_generated_message_id = 0
+
     def __init__(self):
         pass
+
+    @classmethod
+    def generate_message_id(cls) -> int:
+        """Монотонная генерация ID сообщения для защиты от коллизий"""
+        message_id = int(time.time() * 1000000) * 1000 + random.randint(100, 999)
+        if message_id <= cls._last_generated_message_id:
+            message_id = cls._last_generated_message_id + 1
+        cls._last_generated_message_id = message_id
+        return message_id
+
+    async def ensure_delayed_messages_table(self, db_pool):
+        """Создание таблицы и индексов для отложенных сообщений (MySQL и SQLite)"""
+        create_table_sql = """
+            CREATE TABLE IF NOT EXISTS `delayed_messages` (
+                `id` BIGINT NOT NULL,
+                `chat_id` BIGINT NOT NULL,
+                `sender` BIGINT NOT NULL,
+                `time` VARCHAR(32) NOT NULL,
+                `time_to_fire` BIGINT NOT NULL,
+                `text` VARCHAR(4000) NOT NULL,
+                `attaches` JSON NOT NULL,
+                `cid` VARCHAR(32) NOT NULL,
+                `elements` JSON NOT NULL,
+                `link` JSON NOT NULL,
+                `type` VARCHAR(16) NOT NULL,
+                `notify` BOOLEAN NOT NULL DEFAULT TRUE,
+                `notify_sender` BOOLEAN NOT NULL DEFAULT TRUE,
+                `updated_at` BIGINT NOT NULL,
+                PRIMARY KEY (`id`)
+            )
+        """
+        index_queries = (
+            "CREATE INDEX `idx_delayed_messages_time_to_fire` ON `delayed_messages` (`time_to_fire`)",
+            "CREATE INDEX `idx_delayed_messages_chat_sender` ON `delayed_messages` (`chat_id`, `sender`, `time_to_fire`)",
+        )
+        async with db_pool.acquire() as db_connection:
+            async with db_connection.cursor() as cursor:
+                await cursor.execute(create_table_sql)
+                for index_sql in index_queries:
+                    try:
+                        await cursor.execute(index_sql)
+                    except Exception:
+                        pass
+
+    def build_delayed_message_dict(self, row, protocol_type="mobile"):
+        """Сборка тела отложенного сообщения"""
+        try:
+            attaches = json.loads(row.get("attaches") or "[]")
+        except (TypeError, ValueError):
+            attaches = []
+        try:
+            elements = json.loads(row.get("elements") or "[]")
+        except (TypeError, ValueError):
+            elements = []
+        try:
+            link = json.loads(row.get("link") or "{}")
+        except (TypeError, ValueError):
+            link = {}
+
+        if not isinstance(attaches, list):
+            attaches = []
+        if not isinstance(elements, list):
+            elements = []
+        if not isinstance(link, dict):
+            link = {}
+
+        raw_chat_id = int(row.get("chat_id") or 0)
+        sender = int(row.get("sender") or 0)
+        client_chat_id = 0 if raw_chat_id == -sender else raw_chat_id
+
+        return {
+            "id": int(row.get("id")) if protocol_type == "mobile" else str(row.get("id")),
+            "cid": int(row.get("cid") or 0),
+            "chatId": client_chat_id,
+            "time": int(row.get("time")),
+            "type": row.get("type") or "USER",
+            "sender": sender,
+            "text": row.get("text") or "",
+            "attaches": attaches,
+            "elements": elements,
+            "reactionInfo": {},
+            "link": link,
+            "delayedAttributes": {
+                "timeToFire": int(row.get("time_to_fire")),
+                "notifySender": bool(
+                    True if row.get("notify_sender") is None else row.get("notify_sender")
+                ),
+            },
+        }
 
     def build_message_dict(self, row, protocol_type="mobile"):
         """Сборка тела сообщения"""
@@ -170,7 +261,16 @@ class Tools:
         return contact
 
     def generate_chat(
-        self, id, owner, type, participants, lastMessage, lastEventTime, prevMessageId=0
+        self,
+        id,
+        owner,
+        type,
+        participants,
+        lastMessage,
+        lastEventTime,
+        prevMessageId=0,
+        lastDelayedUpdateTime=0,
+        lastFireDelayedErrorTime=0,
     ):
         """Генерация чата"""
         # Генерируем список участников
@@ -194,8 +294,8 @@ class Tools:
                 "participants": result_participants,
                 "lastMessage": lastMessage,
                 "lastEventTime": lastEventTime,
-                "lastDelayedUpdateTime": 0,
-                "lastFireDelayedErrorTime": 0,
+                "lastDelayedUpdateTime": int(lastDelayedUpdateTime or 0),
+                "lastFireDelayedErrorTime": int(lastFireDelayedErrorTime or 0),
                 "created": 1,
                 "cid": id,
                 "prevMessageId": prevMessageId,
@@ -248,6 +348,10 @@ class Tools:
                             chatId, db_pool, protocol_type=protocol_type
                         )
 
+                        lastDelayedUpdateTime = await self.get_last_delayed_update_time(
+                            chatId, senderId, db_pool
+                        )
+
                         # Выносим результат в лист
                         chats.append(
                             self.generate_chat(
@@ -258,6 +362,7 @@ class Tools:
                                 message,
                                 messageTime,
                                 prevMessageId,
+                                lastDelayedUpdateTime=lastDelayedUpdateTime,
                             )
                         )
 
@@ -281,6 +386,10 @@ class Tools:
                 favouriteChatId, db_pool, protocol_type=protocol_type
             )
 
+            lastDelayedUpdateTime = await self.get_last_delayed_update_time(
+                favouriteChatId, senderId, db_pool
+            )
+
             # Хардкодим в лист чатов избранное
             chats.append(
                 self.generate_chat(
@@ -291,6 +400,7 @@ class Tools:
                     message,
                     messageTime,
                     prevMessageId,
+                    lastDelayedUpdateTime=lastDelayedUpdateTime,
                 )
             )
 
@@ -431,7 +541,7 @@ class Tools:
                 message_time = int(time.time() * 1000)  # время отправки сообщения
 
                 # Генерируем ID сообщения
-                message_id = int(time.time() * 1000000) * 1000 + random.randint(100, 999)
+                message_id = self.generate_message_id()
 
                 # Вносим новое сообщение в таблицу
                 await cursor.execute(
@@ -451,6 +561,232 @@ class Tools:
 
         # Возвращаем айдишки
         return int(message_id), int(last_message_id), message_time
+
+    async def count_delayed_messages(self, chatId, senderId, db_pool) -> int:
+        """Количество отложенных сообщений отправителя в чате"""
+        async with db_pool.acquire() as db_connection:
+            async with db_connection.cursor() as cursor:
+                await cursor.execute(
+                    "SELECT COUNT(*) AS cnt FROM `delayed_messages` WHERE chat_id = %s AND sender = %s",
+                    (chatId, senderId),
+                )
+                row = await cursor.fetchone() or {}
+                return int(row.get("cnt") or 0)
+
+    async def get_last_delayed_update_time(self, chatId, senderId, db_pool) -> int:
+        """Время последнего обновления отложенных сообщений в чате (0 если их нет)"""
+        async with db_pool.acquire() as db_connection:
+            async with db_connection.cursor() as cursor:
+                await cursor.execute(
+                    "SELECT MAX(updated_at) AS last_update FROM `delayed_messages` WHERE chat_id = %s AND sender = %s",
+                    (chatId, senderId),
+                )
+                row = await cursor.fetchone() or {}
+                last_update = row.get("last_update")
+                return int(last_update) if last_update is not None else 0
+
+    async def insert_delayed_message(
+        self,
+        chatId,
+        senderId,
+        text,
+        attaches,
+        elements,
+        link,
+        cid,
+        type,
+        time_to_fire,
+        notify,
+        notify_sender,
+        db_pool,
+    ):
+        """Добавление отложенного сообщения в БД"""
+        now_ms = int(time.time() * 1000)
+        message_id = self.generate_message_id()
+        safe_attaches = attaches if isinstance(attaches, list) else []
+        safe_elements = elements if isinstance(elements, list) else []
+        safe_link = link if isinstance(link, dict) else {}
+        safe_text = text or ""
+        safe_cid = str(int(cid or 0))
+        safe_notify = bool(notify)
+        safe_notify_sender = bool(notify_sender)
+
+        async with db_pool.acquire() as db_connection:
+            async with db_connection.cursor() as cursor:
+                await cursor.execute(
+                    """
+                    INSERT INTO `delayed_messages`
+                    (id, chat_id, sender, time, time_to_fire, text, attaches, cid, elements, link, type, notify, notify_sender, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        message_id,
+                        chatId,
+                        senderId,
+                        str(now_ms),
+                        int(time_to_fire),
+                        safe_text,
+                        json.dumps(safe_attaches),
+                        safe_cid,
+                        json.dumps(safe_elements),
+                        json.dumps(safe_link),
+                        type,
+                        safe_notify,
+                        safe_notify_sender,
+                        now_ms,
+                    ),
+                )
+
+        row = {
+            "id": message_id,
+            "chat_id": chatId,
+            "sender": senderId,
+            "time": str(now_ms),
+            "time_to_fire": int(time_to_fire),
+            "text": safe_text,
+            "attaches": json.dumps(safe_attaches),
+            "cid": safe_cid,
+            "elements": json.dumps(safe_elements),
+            "link": json.dumps(safe_link),
+            "type": type,
+            "notify": safe_notify,
+            "notify_sender": safe_notify_sender,
+            "updated_at": now_ms,
+        }
+        return row, now_ms
+
+    async def get_delayed_message(self, chatId, messageId, senderId, db_pool):
+        """Получение отложенного сообщения по ID, чату и отправителю"""
+        async with db_pool.acquire() as db_connection:
+            async with db_connection.cursor() as cursor:
+                await cursor.execute(
+                    "SELECT * FROM `delayed_messages` WHERE id = %s AND chat_id = %s AND sender = %s",
+                    (messageId, chatId, senderId),
+                )
+                return await cursor.fetchone()
+
+    async def update_delayed_message(
+        self,
+        chatId,
+        messageId,
+        senderId,
+        text,
+        elements,
+        attaches,
+        time_to_fire,
+        notify_sender,
+        db_pool,
+    ):
+        """Обновление текста, вложений, разметки и времени отправки отложенного сообщения"""
+        existing = await self.get_delayed_message(chatId, messageId, senderId, db_pool)
+        if not existing:
+            return None, 0
+
+        now_ms = int(time.time() * 1000)
+        new_text = existing.get("text") if text is None else text
+        new_elements_json = (
+            existing.get("elements")
+            if elements is None
+            else json.dumps(elements if isinstance(elements, list) else [])
+        )
+        new_attaches_json = (
+            existing.get("attaches")
+            if attaches is None
+            else json.dumps(attaches if isinstance(attaches, list) else [])
+        )
+        new_time_to_fire = (
+            int(existing.get("time_to_fire"))
+            if time_to_fire is None
+            else int(time_to_fire)
+        )
+        new_notify_sender = (
+            bool(True if existing.get("notify_sender") is None else existing.get("notify_sender"))
+            if notify_sender is None
+            else bool(notify_sender)
+        )
+
+        async with db_pool.acquire() as db_connection:
+            async with db_connection.cursor() as cursor:
+                await cursor.execute(
+                    """
+                    UPDATE `delayed_messages`
+                    SET text = %s, elements = %s, attaches = %s, time_to_fire = %s, notify_sender = %s, updated_at = %s
+                    WHERE id = %s AND chat_id = %s AND sender = %s
+                    """,
+                    (
+                        new_text,
+                        new_elements_json,
+                        new_attaches_json,
+                        new_time_to_fire,
+                        new_notify_sender,
+                        now_ms,
+                        messageId,
+                        chatId,
+                        senderId,
+                    ),
+                )
+                if cursor.rowcount == 0:
+                    return None, 0
+
+        updated = dict(existing)
+        updated.update(
+            {
+                "text": new_text,
+                "elements": new_elements_json,
+                "attaches": new_attaches_json,
+                "time_to_fire": new_time_to_fire,
+                "notify_sender": new_notify_sender,
+                "updated_at": now_ms,
+            }
+        )
+        return updated, now_ms
+
+    async def delete_delayed_messages(self, chatId, messageIds, senderId, db_pool):
+        """Удаление отложенных сообщений отправителя в чате"""
+        if not messageIds:
+            return [], await self.get_last_delayed_update_time(chatId, senderId, db_pool)
+
+        deleted_ids = []
+        async with db_pool.acquire() as db_connection:
+            async with db_connection.cursor() as cursor:
+                placeholders = ",".join(["%s"] * len(messageIds))
+                await cursor.execute(
+                    f"SELECT id FROM `delayed_messages` WHERE chat_id = %s AND sender = %s AND id IN ({placeholders})",
+                    (chatId, senderId) + tuple(messageIds),
+                )
+                rows = await cursor.fetchall()
+                deleted_ids = [int(row["id"]) for row in rows]
+
+                if deleted_ids:
+                    del_placeholders = ",".join(["%s"] * len(deleted_ids))
+                    await cursor.execute(
+                        f"DELETE FROM `delayed_messages` WHERE chat_id = %s AND sender = %s AND id IN ({del_placeholders})",
+                        (chatId, senderId) + tuple(deleted_ids),
+                    )
+
+        last_update = await self.get_last_delayed_update_time(chatId, senderId, db_pool)
+        return deleted_ids, last_update
+
+    async def claim_due_delayed_messages(self, now_ms, db_pool, limit=50):
+        """Атомарно забирает наступившие отложенные сообщения для отправки"""
+        claimed = []
+        async with db_pool.acquire() as db_connection:
+            async with db_connection.cursor() as cursor:
+                await cursor.execute(
+                    "SELECT * FROM `delayed_messages` WHERE time_to_fire <= %s ORDER BY time_to_fire ASC LIMIT %s",
+                    (int(now_ms), int(limit)),
+                )
+                rows = await cursor.fetchall()
+
+                for row in rows:
+                    await cursor.execute(
+                        "DELETE FROM `delayed_messages` WHERE id = %s",
+                        (int(row["id"]),),
+                    )
+                    if cursor.rowcount == 1:
+                        claimed.append(row)
+
+        return claimed
 
     async def get_last_message(self, chatId, db_pool, protocol_type="mobile"):
         """Получение последнего сообщения в чате"""

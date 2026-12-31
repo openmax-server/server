@@ -109,3 +109,24 @@ CREATE TABLE `user_folders` (
     `sort_order` INT NOT NULL DEFAULT 0,
     PRIMARY KEY (`id`, `phone`)
 );
+
+CREATE TABLE `delayed_messages` (
+    `id` BIGINT NOT NULL,
+    `chat_id` BIGINT NOT NULL,
+    `sender` BIGINT NOT NULL,
+    `time` VARCHAR(32) NOT NULL,
+    `time_to_fire` BIGINT NOT NULL,
+    `text` VARCHAR(4000) NOT NULL,
+    `attaches` JSON NOT NULL,
+    `cid` VARCHAR(32) NOT NULL,
+    `elements` JSON NOT NULL,
+    `link` JSON NOT NULL,
+    `type` VARCHAR(16) NOT NULL,
+    `notify` BOOLEAN NOT NULL DEFAULT TRUE,
+    `notify_sender` BOOLEAN NOT NULL DEFAULT TRUE,
+    `updated_at` BIGINT NOT NULL,
+    PRIMARY KEY (`id`)
+);
+
+CREATE INDEX `idx_delayed_messages_time_to_fire` ON `delayed_messages` (`time_to_fire`);
+CREATE INDEX `idx_delayed_messages_chat_sender` ON `delayed_messages` (`chat_id`, `sender`, `time_to_fire`);

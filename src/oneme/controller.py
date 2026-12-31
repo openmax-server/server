@@ -1,4 +1,5 @@
 import asyncio
+from oneme.delayed import DelayedMessagesScheduler
 from oneme.socket import OnemeMobile
 from oneme.websocket import OnemeWS
 from common.proto_tcp import MobileProto
@@ -32,8 +33,16 @@ class OnemeController(ControllerBase):
         if eventType == "new_msg":
             # Данные сообщения
             chatId = eventData.get("chatId")
-            message = eventData.get("message")
-            prevMessageId = eventData.get("prevMessageId")
+            raw_message = eventData.get("message") or {}
+            message = dict(raw_message)
+            if "id" in message and message["id"] is not None:
+                message["id"] = str(message["id"]) if is_web else int(message["id"])
+            raw_prev_id = eventData.get("prevMessageId", 0)
+            prevMessageId = (
+                str(raw_prev_id if raw_prev_id is not None else 0)
+                if is_web
+                else int(raw_prev_id or 0)
+            )
             time = eventData.get("time")
 
             # Данные пакета
@@ -49,6 +58,29 @@ class OnemeController(ControllerBase):
             # Создаем пакет
             packet = proto.pack_packet(
                 cmd=0, seq=1, opcode=self.opcodes.NOTIF_MESSAGE, payload=payload
+            )
+        elif eventType == "msg_delayed":
+            payload = {
+                "chatId": eventData.get("chatId"),
+                "lastDelayedUpdateTime": int(eventData.get("lastDelayedUpdateTime") or 0),
+            }
+            if eventData.get("lastFireDelayedErrorTime"):
+                payload["lastFireDelayedErrorTime"] = int(
+                    eventData.get("lastFireDelayedErrorTime")
+                )
+
+            packet = proto.pack_packet(
+                cmd=0, seq=1, opcode=self.opcodes.NOTIF_MSG_DELAYED, payload=payload
+            )
+        elif eventType == "msg_delete":
+            raw_ids = eventData.get("messageIds") or []
+            payload = {
+                "chatId": eventData.get("chatId"),
+                "messageIds": [str(mid) if is_web else int(mid) for mid in raw_ids],
+            }
+
+            packet = proto.pack_packet(
+                cmd=0, seq=1, opcode=self.opcodes.NOTIF_MSG_DELETE, payload=payload
             )
         elif eventType == "typing":
             # Данные события
@@ -124,7 +156,11 @@ class OnemeController(ControllerBase):
                     clients=api['clients'],
                     send_event=api['event'],
                     telegram_bot=api.get('telegram_bot'),
-                ).start()
+                ).start(),
+                DelayedMessagesScheduler(
+                    db_pool=api['db'],
+                    send_event=api['event'],
+                ).start(),
             )
 
         return _start_all()

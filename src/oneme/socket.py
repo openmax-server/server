@@ -234,6 +234,24 @@ class OnemeMobile:
                             userId,
                             self.db_pool,
                         )
+                    case self.opcodes.MSG_DELETE:
+                        await self.auth_required(
+                            userPhone,
+                            self.processors.msg_delete,
+                            payload,
+                            seq,
+                            writer,
+                            userId,
+                        )
+                    case self.opcodes.MSG_EDIT:
+                        await self.auth_required(
+                            userPhone,
+                            self.processors.msg_edit,
+                            payload,
+                            seq,
+                            writer,
+                            userId,
+                        )
                     case self.opcodes.FOLDERS_GET:
                         await self.auth_required(
                             userPhone,

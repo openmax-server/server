@@ -84,19 +84,48 @@ class GetCallHistoryPayloadModel(pydantic.BaseModel):
     forward: bool
     count: int
 
+class DelayedAttributesModel(pydantic.BaseModel):
+    timeToFire: int
+    notifySender: bool | None = True
+    notifyOpponents: bool | None = None
+
 class MessageModel(pydantic.BaseModel):
-    isLive: bool = None
-    detectShare: bool = None
-    elements: list = None
-    attaches: list = None
-    cid: int = None
-    text: str = None
+    isLive: bool | None = None
+    detectShare: bool | None = None
+    elements: list | None = None
+    attaches: list | None = None
+    cid: int | None = None
+    text: str | None = None
+    link: dict | None = None
+    delayedAttributes: DelayedAttributesModel | None = None
 
 class SendMessagePayloadModel(pydantic.BaseModel):
     # TODO: пишем сервер макса в 2 ночи и не понимаем как это валидировать (блять)
-    userId: int = None
-    chatId: int = None
+    userId: int | None = None
+    chatId: int | None = None
     message: MessageModel
+    notify: bool | None = True
+
+class EditMessagePayloadModel(pydantic.BaseModel):
+    chatId: int
+    messageId: int | str
+    text: str | None = None
+    elements: list | None = None
+    attachments: list | None = None
+    attaches: list | None = None
+    delayedAttributes: DelayedAttributesModel | None = None
+
+class DeleteMessagePayloadModel(pydantic.BaseModel):
+    chatId: int
+    messageIds: list[int | str]
+    forMe: bool = False
+    itemType: str = "REGULAR"
+
+    @pydantic.field_validator("itemType")
+    def validate_item_type(cls, v):
+        if v not in ("REGULAR", "DELAYED"):
+            raise ValueError("itemType must be REGULAR or DELAYED")
+        return v
 
 class SyncFoldersPayloadModel(pydantic.BaseModel):
     folderSync: int
@@ -158,7 +187,17 @@ class AuthConfirmRegisterPayloadModel(pydantic.BaseModel):
 
 class ChatHistoryPayloadModel(pydantic.BaseModel):
     chatId: int
-    backward: int
+    backward: int = 0
+    forward: int = 0
+    itemType: str = "REGULAR"
+    getMessages: bool = True
+    getChat: bool = False
+
+    @pydantic.field_validator("itemType")
+    def validate_item_type(cls, v):
+        if v not in ("REGULAR", "DELAYED"):
+            raise ValueError("itemType must be REGULAR or DELAYED")
+        return v
 
 class ChatSubscribePayloadModel(pydantic.BaseModel):
     chatId: int
